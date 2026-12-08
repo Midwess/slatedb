@@ -63,6 +63,24 @@ impl DbSnapshot {
             .map(|kv_opt| kv_opt.map(|kv| kv.value))
     }
 
+    /// Get a shared value from the snapshot with custom read options.
+    /// The handle shares memtable or cached block bytes.
+    pub async fn get_shared_with_options<K: AsRef<[u8]> + Send>(
+        &self,
+        key: K,
+        options: &ReadOptions,
+    ) -> Result<Option<crate::SharedValue>, crate::Error> {
+        self.db_inner.check_closed()?;
+        let db_state = self.db_inner.state.read().view();
+        let row = self
+            .db_inner
+            .reader
+            .get_row_with_options(key, options, &db_state, None, Some(self.started_seq))
+            .await
+            .map_err(crate::Error::from)?;
+        Ok(row.and_then(|row| row.into_shared_value()))
+    }
+
     /// Get a key-value pair from the snapshot with default read options.
     pub async fn get_key_value<K: AsRef<[u8]> + Send>(
         &self,

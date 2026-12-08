@@ -60,6 +60,14 @@ impl AsRef<[u8]> for SharedValue {
 }
 
 impl WeakValue {
+    /// Observe a whole allocation.
+    pub(crate) fn of(owner: &Arc<Bytes>) -> Self {
+        Self {
+            owner: Arc::downgrade(owner),
+            range: 0..owner.len(),
+        }
+    }
+
     /// Return the owner metadata allocation retained after the payload is released.
     /// Observers of the same owner share these bytes. This excludes allocator overhead.
     pub fn owner_metadata_len(&self) -> usize {

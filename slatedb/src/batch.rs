@@ -12,12 +12,14 @@ use crate::merge_operator::{MergeOperatorIterator, MergeOperatorType};
 use crate::prefix_extractor::PrefixExtractor;
 use crate::read_trace::ReadTrace;
 use crate::types::{RowEntry, ValueDeletable};
+use crate::WeakValue;
 use async_trait::async_trait;
 use bytes::Bytes;
 use smallvec::{smallvec, SmallVec};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::iter::Peekable;
 use std::ops::RangeBounds;
+use std::sync::Arc;
 
 /// A batch of write operations (puts, deletes, and merges). All operations in
 /// the batch are applied atomically to the database. Put and delete operations
@@ -54,6 +56,8 @@ pub struct WriteBatch {
     pub(crate) ops: BTreeMap<Bytes, SmallVec<[WriteOp; 1]>>,
     pub(crate) op_count: usize,
     pub(crate) has_merge_ops: bool,
+    /// The allocation the memtable keeps for each observed put.
+    observed: BTreeMap<Bytes, Arc<Bytes>>,
 }
 
 impl Default for WriteBatch {
@@ -140,6 +144,7 @@ impl WriteBatch {
             ops: BTreeMap::new(),
             op_count: 0,
             has_merge_ops: false,
+            observed: BTreeMap::new(),
         }
     }
 
@@ -209,6 +214,17 @@ impl WriteBatch {
         self.put_bytes_with_options(key, value, &PutOptions::default())
     }
 
+    /// Put a value and return an observer of the allocation the memtable keeps for it.
+    /// After the write, the observer upgrades until the memtables release this version.
+    /// A later operation on the same key in this batch detaches the observer.
+    pub fn put_observed(&mut self, key: Bytes, value: Bytes) -> WeakValue {
+        let owner = Arc::new(value.clone());
+        let observer = WeakValue::of(&owner);
+        self.put_bytes(key.clone(), value);
+        self.observed.insert(key, owner);
+        observer
+    }
+
     /// Put a key-value pair into the batch using owned [`Bytes`] with custom
     /// options. See [`WriteBatch::put_bytes`] for why this form exists.
     ///
@@ -218,6 +234,7 @@ impl WriteBatch {
     /// - if the value size is larger than u32::MAX
     pub fn put_bytes_with_options(&mut self, key: Bytes, value: Bytes, options: &PutOptions) {
         self.assert_kv(&key, &value);
+        self.observed.remove(&key);
 
         // put will overwrite the existing key so we can safely
         // remove all previous entries.
@@ -249,6 +266,7 @@ impl WriteBatch {
 
         let key = key.as_ref();
         let value = value.as_ref();
+        self.observed.remove(key);
         let op = WriteOp::Merge(Bytes::copy_from_slice(value), options.clone());
         if let Some(ops) = self.ops.get_mut(key) {
             ops.push(op);
@@ -265,6 +283,7 @@ impl WriteBatch {
         self.assert_kv(&key, &[]);
 
         let key = Bytes::copy_from_slice(key.as_ref());
+        self.observed.remove(&key);
 
         // delete will overwrite the existing key so we can safely
         // remove all previous entries.
@@ -359,7 +378,10 @@ impl WriteBatch {
                 touched_segments.insert(extract_segment_prefix(ext, &entry.key)?);
             }
             entries_bytes += (entry.key.len() + entry.value.len()) as u64;
-            entries.push(entry);
+            entries.push(match self.observed.get(&entry.key) {
+                Some(owner) => entry.with_value_owner(Arc::clone(owner)),
+                None => entry,
+            });
         }
         Ok((entries, touched_segments, entries_bytes))
     }
@@ -1371,8 +1393,7 @@ mod tests {
         ];
         assert_iterator(&mut iter, expected).await;
 
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let (result, _, _) = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await
@@ -1446,8 +1467,7 @@ mod tests {
         batch.merge(b"key1", b"merge3");
 
         // When: extracting entries with a merge operator
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let (result, _, _) = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await
@@ -1480,8 +1500,7 @@ mod tests {
             },
         );
 
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let (result, _, _) = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await
@@ -1514,8 +1533,7 @@ mod tests {
             },
         );
 
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let err = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await
@@ -1553,8 +1571,7 @@ mod tests {
             },
         );
 
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let (result, _, _) = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await
@@ -1579,8 +1596,7 @@ mod tests {
             },
         );
 
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let err = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await
@@ -1601,8 +1617,7 @@ mod tests {
             },
         );
 
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let err = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await
@@ -1620,8 +1635,7 @@ mod tests {
         batch.merge(b"key1", b"merge2");
 
         // When: extracting entries with a merge operator
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let (result, _, _) = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await
@@ -1646,8 +1660,7 @@ mod tests {
         batch.merge(b"key1", b"merge2");
 
         // When: extracting entries with a merge operator
-        let merge_operator =
-            Some(std::sync::Arc::new(StringConcatMergeOperator) as MergeOperatorType);
+        let merge_operator = Some(Arc::new(StringConcatMergeOperator) as MergeOperatorType);
         let (result, _, _) = batch
             .extract_entries(100, 1000, None, merge_operator, None)
             .await

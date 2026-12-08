@@ -568,8 +568,15 @@ impl KVTable {
     }
 
     pub(crate) fn put(&self, mut row: RowEntry) {
+        // Each value has its own allocation. An observed put supplies it.
         if let Some(value) = row.value.as_bytes() {
-            row.value_owner = Some(Arc::new(value));
+            if !row
+                .value_owner
+                .as_ref()
+                .is_some_and(|owner| owner.as_ptr() == value.as_ptr() && owner.len() == value.len())
+            {
+                row.value_owner = Some(Arc::new(value));
+            }
         }
         let internal_key = SequencedKey::new(row.key.clone(), row.seq);
         let previous_size = Cell::new(None);
