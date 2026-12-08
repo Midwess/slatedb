@@ -151,7 +151,7 @@ impl BTreeMapWalWriter {
 
 #[async_trait]
 impl WalWriter for BTreeMapWalWriter {
-    async fn append(&mut self, write_batch: &[RowEntry]) -> Result<(), WalError> {
+    async fn append(&mut self, write_batch: Arc<Vec<RowEntry>>) -> Result<(), WalError> {
         if self.observer.state.lock().status.closed_reason.is_some() {
             return Err(WalError::Closed);
         }
@@ -164,7 +164,7 @@ impl WalWriter for BTreeMapWalWriter {
                 })?,
                 None => 1,
             };
-            files.insert(wal_file_id, write_batch.to_vec());
+            files.insert(wal_file_id, write_batch.as_ref().clone());
             wal_file_id
         };
 

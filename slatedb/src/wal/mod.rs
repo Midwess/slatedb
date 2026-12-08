@@ -229,8 +229,9 @@ pub struct WalFlushResult {
 ///   of them.
 #[async_trait]
 pub trait WalWriter: Send {
-    /// Append a write batch to the WAL.
-    async fn append(&mut self, write_batch: &[RowEntry]) -> Result<(), WalError>;
+    /// Append a write batch to the WAL. The memtable shares the same rows, so a writer
+    /// that keeps them until it encodes them holds no second copy.
+    async fn append(&mut self, write_batch: Arc<Vec<RowEntry>>) -> Result<(), WalError>;
 
     /// Triggers a flush of all appended write batches to durable storage. Returns the ID of
     /// the last WAL file that the flush includes. This method does not wait for the upload.

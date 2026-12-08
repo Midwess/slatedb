@@ -1,6 +1,7 @@
 use crate::wal::{WalError, WalFlushResult, WalObserver, WalStatus, WalStatusListener, WalWriter};
 use crate::RowEntry;
 use futures::FutureExt;
+use std::sync::Arc;
 
 pub(crate) struct FakeWalWriter {
     status: WalStatus,
@@ -28,7 +29,7 @@ impl FakeWalWriter {
 
 #[async_trait::async_trait]
 impl WalWriter for FakeWalWriter {
-    async fn append(&mut self, _write_batch: &[RowEntry]) -> Result<(), WalError> {
+    async fn append(&mut self, _write_batch: Arc<Vec<RowEntry>>) -> Result<(), WalError> {
         Ok(())
     }
 

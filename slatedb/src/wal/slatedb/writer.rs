@@ -206,8 +206,8 @@ impl WalWriter for SlateDbWalWriter {
     }
 
     /// Append row entries to the current WAL. Returns a watcher for durability notification.
-    async fn append(&mut self, entries: &[RowEntry]) -> Result<(), WalError> {
-        self.inner.write().append(entries)?;
+    async fn append(&mut self, entries: Arc<Vec<RowEntry>>) -> Result<(), WalError> {
+        self.inner.write().append(&entries)?;
         self.maybe_trigger_flush()?;
         Ok(())
     }
@@ -904,7 +904,7 @@ mod tests {
         empty.completion.await.unwrap();
 
         writer
-            .append(&[make_entry("before", "v1", 1, None)])
+            .append(Arc::new(vec![make_entry("before", "v1", 1, None)]))
             .await
             .unwrap();
         let first = writer.flush().await.unwrap();
@@ -914,7 +914,7 @@ mod tests {
         assert_eq!(repeated.wal_id, first.wal_id);
 
         writer
-            .append(&[make_entry("after", "v2", 2, None)])
+            .append(Arc::new(vec![make_entry("after", "v2", 2, None)]))
             .await
             .unwrap();
         let second = writer.flush().await.unwrap();
@@ -944,14 +944,14 @@ mod tests {
         let (mut writer, table_store, _, _) =
             setup_wal_buffer_with_args(None, Arc::new(|_status| {})).await;
         writer
-            .append(&[make_entry("before", "v1", 1, None)])
+            .append(Arc::new(vec![make_entry("before", "v1", 1, None)]))
             .await
             .unwrap();
         let first = writer.flush().await.unwrap();
         assert_eq!(first.wal_id, 1);
         // Appended after flush() froze WAL 1 but before the flush task runs.
         writer
-            .append(&[make_entry("after", "v2", 2, None)])
+            .append(Arc::new(vec![make_entry("after", "v2", 2, None)]))
             .await
             .unwrap();
         first.completion.await.unwrap();
@@ -991,11 +991,11 @@ mod tests {
         let entry2 = make_entry("key2", "value2", 2, None);
 
         wal_buffer
-            .append(std::slice::from_ref(&entry1))
+            .append(Arc::new(vec![entry1.clone()]))
             .await
             .unwrap();
         wal_buffer
-            .append(std::slice::from_ref(&entry2))
+            .append(Arc::new(vec![entry2.clone()]))
             .await
             .unwrap();
 
@@ -1030,7 +1030,7 @@ mod tests {
         let seq = 1;
         let value = "v".repeat(wal_buffer.max_wal_bytes_size);
         wal_buffer
-            .append(&[make_entry("key", &value, seq, None)])
+            .append(Arc::new(vec![make_entry("key", &value, seq, None)]))
             .await
             .unwrap();
         status_manager
@@ -1050,7 +1050,7 @@ mod tests {
         for i in 0..100 {
             let seq = i + 1;
             let entry = make_entry(&format!("key{}", i), &format!("value{}", i), seq, None);
-            wal_buffer.append(&[entry]).await.unwrap();
+            wal_buffer.append(Arc::new(vec![entry])).await.unwrap();
             wal_buffer.flush().await.unwrap().completion.await.unwrap();
         }
         assert_eq!(wal_buffer.status().unwrap().last_flushed_wal_id, 100);
@@ -1069,7 +1069,7 @@ mod tests {
         let num_writes: u64 = 100;
         for seq in 1..=num_writes {
             let entry = make_entry(&format!("key{}", seq), &format!("value{}", seq), seq, None);
-            wal_buffer.append(&[entry]).await.unwrap();
+            wal_buffer.append(Arc::new(vec![entry])).await.unwrap();
             wal_buffer.maybe_trigger_flush().unwrap();
         }
 
@@ -1115,7 +1115,7 @@ mod tests {
 
         // when: Append an entry and explicitly flush it, driving the background flush task.
         wal_buffer
-            .append(&[make_entry("key1", "value1", 1, None)])
+            .append(Arc::new(vec![make_entry("key1", "value1", 1, None)]))
             .await
             .unwrap();
         wal_buffer.flush().await.unwrap().completion.await.unwrap();

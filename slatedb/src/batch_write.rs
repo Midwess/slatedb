@@ -262,10 +262,11 @@ impl DbInner {
             // would violate the guarantee that batches are written atomically. We do
             // this by appending the entire entry batch in a single call to the WAL buffer,
             // which holds a write lock during the append.
-            wal_writer.append(&entries).await?;
+            let entries = Arc::new(entries);
+            wal_writer.append(entries.clone()).await?;
             // TODO: handle sync here, if sync is enabled, we can call `flush` here. let's put this
             // in another Pull Request.
-            self.write_entries_to_memtable(entries, touched_segments);
+            self.write_entries_to_memtable(entries.iter().cloned(), touched_segments);
         } else {
             assert!(!self.wal_enabled);
             self.write_entries_to_memtable(entries, touched_segments);
@@ -467,7 +468,7 @@ impl DbInner {
     /// `touched_segments` is empty and recording is a no-op.
     fn write_entries_to_memtable(
         &self,
-        entries: Vec<RowEntry>,
+        entries: impl IntoIterator<Item = RowEntry>,
         touched_segments: BTreeSet<Bytes>,
     ) -> WatchableOnceCellReader<Result<(), SlateDBError>> {
         let guard = self.state.read();
@@ -552,7 +553,7 @@ mod tests {
 
     #[async_trait]
     impl WalWriter for FailingWalWriter {
-        async fn append(&mut self, write_batch: &[RowEntry]) -> Result<(), WalError> {
+        async fn append(&mut self, write_batch: Arc<Vec<RowEntry>>) -> Result<(), WalError> {
             if matches!(self.operation, FailingWalOperation::Append) {
                 return Err(WalError::Fenced);
             }
