@@ -25,6 +25,9 @@ use slatedb::{Db, DbReader, DbReaderMode, GarbageCollectorBuilder, RowEntry, Ver
 #[derive(Clone, Default)]
 struct BTreeMapWal {
     files: Arc<Mutex<BTreeMap<u64, Vec<RowEntry>>>>,
+    /// Report the status to each new subscriber at once, as a WAL that is durable when it
+    /// opens can do.
+    announce: bool,
 }
 
 impl BTreeMapWal {
@@ -101,6 +104,7 @@ struct ObserverState {
 #[derive(Clone)]
 struct BTreeMapWalObserver {
     state: Arc<Mutex<ObserverState>>,
+    announce: bool,
 }
 
 impl BTreeMapWalObserver {
@@ -120,7 +124,14 @@ impl WalObserver for BTreeMapWalObserver {
     }
 
     fn subscribe(&self, listener: WalStatusListener) -> Result<(), WalError> {
-        self.state.lock().listeners.push(listener);
+        let status = {
+            let mut state = self.state.lock();
+            state.listeners.push(listener.clone());
+            state.status.clone()
+        };
+        if self.announce {
+            listener(WalEvent::WalFlushed(status));
+        }
         Ok(())
     }
 }
@@ -137,6 +148,7 @@ impl BTreeMapWalWriter {
                 status: wal.open_status(),
                 listeners: Vec::new(),
             })),
+            announce: wal.announce,
         };
         Self { wal, observer }
     }
@@ -390,6 +402,45 @@ async fn custom_wal_basic_write_and_recovery() {
             .as_deref(),
         Some(b"value-2".as_slice())
     );
+    close_without_memtable_flush(&recovered).await;
+}
+
+/// A WAL can report the end of its log as durable when the database subscribes, before
+/// replay. Replay still recovers every row when it splits the log into several memtables.
+#[tokio::test]
+async fn custom_wal_recovers_a_log_reported_durable_before_replay() {
+    let object_store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let path = Path::from("/custom-wal/durable-before-replay");
+    let mut wal = BTreeMapWal::default();
+    let db = open_db(path.clone(), Arc::clone(&object_store), wal.clone()).await;
+    for index in 0..32u32 {
+        db.put(format!("key-{index:02}").as_bytes(), [b'v'; 256])
+            .await
+            .expect("put failed");
+    }
+    close_without_memtable_flush(&db).await;
+
+    // Small memtables split the replay into several tables.
+    wal.announce = true;
+    let recovered = Db::builder(path, object_store)
+        .with_settings(Settings {
+            l0_sst_size_bytes: 1024,
+            ..test_settings()
+        })
+        .with_wal_writer(Box::new(wal))
+        .build()
+        .await
+        .expect("failed to reopen database with custom WAL");
+    for index in 0..32u32 {
+        assert_eq!(
+            recovered
+                .get(format!("key-{index:02}").as_bytes())
+                .await
+                .expect("get failed")
+                .as_deref(),
+            Some([b'v'; 256].as_slice())
+        );
+    }
     close_without_memtable_flush(&recovered).await;
 }
 

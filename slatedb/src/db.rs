@@ -522,7 +522,10 @@ impl DbInner {
             // would cause the flusher's assertion that the remote persisted seq is always >= the
             // last seq in the memtable to fail. By updating `last_remote_persisted_seq` here, we
             // ensure the assertion holds true.
-            assert!(self.oracle.last_remote_persisted_seq() <= replayed_table.last_seq);
+            //
+            // A WAL writer may already report the end of its log as durable when the database
+            // subscribes, before replay: the persisted seq is then past this table, which
+            // keeps the flusher's assertion true, and advancing it again changes nothing.
             self.oracle.advance_durable_seq(replayed_table.last_seq);
             self.maybe_freeze_memtable(current_memtable_wal_id);
             self.maybe_apply_backpressure().await?;
