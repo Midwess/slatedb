@@ -3,17 +3,19 @@ use crate::bytes_range::BytesRange;
 use crate::clock::MonotonicClock;
 use crate::config::{DurabilityLevel, ReadOptions, ScanOptions, TracingOptions};
 use crate::db_iter::{DbRecencyIterator, RecencySource, RecencySourceContext};
+use crate::db_state::SsTableView;
 use crate::db_stats::DbStats;
+use crate::filter_iterator::FilterIterator;
 use crate::iter::{IterationOrder, RowEntryIterator};
 use crate::manifest::{ManifestCore, Segment};
 use crate::mem_table::{ImmutableMemtable, KVTable};
 use crate::merge_operator::{instrument_merge_operator, MergeOperatorType};
 use crate::oracle::Oracle;
-use crate::read_trace::ReadTrace;
+use crate::read_trace::{ReadTrace, SstTraceLevel};
 use crate::segment_iterator::{build_segment_iter, SegmentScanContext};
-use crate::sst_iter::SstIteratorOptions;
+use crate::sst_iter::{SstIterator, SstIteratorOptions, SstTracingContext};
 use crate::tablestore::TableStore;
-use crate::types::KeyValue;
+use crate::types::{KeyValue, RowEntry, ValueDeletable};
 use crate::{error::SlateDBError, DbIterator};
 
 use bytes::Bytes;
@@ -245,7 +247,7 @@ impl Reader {
         db_state: &(dyn DbStateReader + Sync + Send),
         write_batch_iter: Option<WriteBatchIterator>,
         max_seq: Option<u64>,
-    ) -> Result<Option<crate::RowEntry>, SlateDBError> {
+    ) -> Result<Option<RowEntry>, SlateDBError> {
         let read_trace = Self::read_trace(options.tracing_options.as_ref());
         let read = self.get_key_value_with_options_inner(
             key,
@@ -266,7 +268,7 @@ impl Reader {
         write_batch_iter: Option<WriteBatchIterator>,
         max_seq: Option<u64>,
         read_trace: ReadTrace,
-    ) -> Result<Option<crate::RowEntry>, SlateDBError> {
+    ) -> Result<Option<RowEntry>, SlateDBError> {
         self.db_stats.get_requests.increment(1);
         let max_seq = self.prepare_max_seq(max_seq, options.durability_filter, options.dirty);
         let key_slice = key.as_ref();
@@ -278,6 +280,23 @@ impl Reader {
             filter_context: options.filter_context.clone(),
             ..SstIteratorOptions::default()
         };
+
+        // Read-ahead into older sources needs the merged path; without it the
+        // sources are read one at a time anyway.
+        if write_batch_iter.is_none() && options.max_concurrent_sources <= 1 {
+            // Boxed: its sources' iterators would otherwise sit in every caller's future.
+            if let Some(found) = Box::pin(self.get_first_visible(
+                &range,
+                db_state,
+                &sst_iter_options,
+                max_seq,
+                read_trace.clone(),
+            ))
+            .await?
+            {
+                return Ok(found);
+            }
+        }
 
         let IteratorSources {
             write_batch_iter,
@@ -319,6 +338,92 @@ impl Reader {
                 }
             })
             .transpose()
+    }
+
+    /// Reads a key outside a transaction from its sources newest first: the
+    /// memtables, then the L0 SSTs and sorted runs of the key's segment. The
+    /// first source with a version visible at `max_seq` answers, and a source
+    /// is opened only after every newer one lacked the key, so a read costs the
+    /// sources up to its hit rather than all of them.
+    ///
+    /// Returns `None` when that version is a merge operand: merging needs the
+    /// older versions, which the general read path assembles.
+    async fn get_first_visible(
+        &self,
+        range: &BytesRange,
+        db_state: &(dyn DbStateReader + Sync + Send),
+        sst_iter_options: &SstIteratorOptions,
+        max_seq: Option<u64>,
+        read_trace: ReadTrace,
+    ) -> Result<Option<Option<RowEntry>>, SlateDBError> {
+        async fn first(
+            iter: impl RowEntryIterator,
+            max_seq: Option<u64>,
+        ) -> Result<Option<RowEntry>, SlateDBError> {
+            let mut iter = FilterIterator::new_with_max_seq(iter, max_seq);
+            iter.init().await?;
+            iter.next().await
+        }
+        fn answer(entry: RowEntry) -> Option<Option<RowEntry>> {
+            match entry.value {
+                ValueDeletable::Value(_) => Some(Some(entry)),
+                ValueDeletable::Tombstone => Some(None),
+                ValueDeletable::Merge(_) => None,
+            }
+        }
+
+        let memtables = std::iter::once(db_state.memtable())
+            .chain(db_state.imm_memtable().iter().map(|imm| imm.table()));
+        for table in memtables {
+            let iter = table.range(range.clone(), IterationOrder::Ascending, read_trace.clone());
+            if let Some(entry) = first(iter, max_seq).await? {
+                return Ok(answer(entry));
+            }
+        }
+
+        let core = db_state.core();
+        let default_segment;
+        let segment = match core
+            .select_segments(range)
+            .and_then(|segments| segments.last())
+        {
+            Some(segment) => segment,
+            None if core.select_segments(range).is_some() => return Ok(Some(None)),
+            None => {
+                default_segment = core.default_segment();
+                &default_segment
+            }
+        };
+        let mut options = sst_iter_options.clone();
+        options.segment = Some(segment.prefix.clone());
+        let key = range.as_point().expect("a point read covers one key");
+        let open = |table: &SsTableView, level: SstTraceLevel| {
+            SstIterator::new_owned_with_stats(
+                range.clone(),
+                table.clone(),
+                self.table_store.clone(),
+                options.clone(),
+                Some(SstTracingContext::new(level, read_trace.clone())),
+                Some(self.db_stats.clone()),
+            )
+        };
+        for table in segment.tree.l0.iter() {
+            if let Some(iter) = open(table, SstTraceLevel::L0)? {
+                if let Some(entry) = first(iter, max_seq).await? {
+                    return Ok(answer(entry));
+                }
+            }
+        }
+        for run in segment.tree.compacted.iter() {
+            for table in run.tables_covering_point_key(key.as_ref()) {
+                if let Some(iter) = open(table, SstTraceLevel::SortedRun(run.id))? {
+                    if let Some(entry) = first(iter, max_seq).await? {
+                        return Ok(answer(entry));
+                    }
+                }
+            }
+        }
+        Ok(Some(None))
     }
 
     /// Create an iterator over a key range.
