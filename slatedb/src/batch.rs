@@ -298,6 +298,18 @@ impl WriteBatch {
         self.ops.is_empty()
     }
 
+    /// Every key of the batch once, in key order, with an observer of its value when the
+    /// batch's last operation on it is an observed put.
+    pub fn observed_keys(&self) -> impl Iterator<Item = (&Bytes, Option<WeakValue>)> + '_ {
+        let mut observed = self.observed.iter().peekable();
+        self.ops.keys().map(move |key| {
+            let value = observed
+                .next_if(|(observed, _)| *observed == key)
+                .map(|(_, owner)| WeakValue::of(owner));
+            (key, value)
+        })
+    }
+
     pub(crate) fn has_merge_ops(&self) -> bool {
         self.has_merge_ops
     }
@@ -530,6 +542,37 @@ mod tests {
         let ops = ops_for_key(batch, key);
         assert_eq!(ops.len(), 1);
         &ops[0]
+    }
+
+    #[test]
+    fn observed_keys_lists_each_key_once_with_its_live_observer() {
+        let mut batch = WriteBatch::new();
+        batch.put_observed(Bytes::from_static(b"d"), Bytes::from_static(b"4"));
+        batch.put_bytes(Bytes::from_static(b"b"), Bytes::from_static(b"2"));
+        batch.put_observed(Bytes::from_static(b"a"), Bytes::from_static(b"1"));
+        batch.put_observed(Bytes::from_static(b"c"), Bytes::from_static(b"3"));
+        batch.delete(b"c");
+
+        let listed: Vec<_> = batch
+            .observed_keys()
+            .map(|(key, value)| (key.clone(), value.and_then(|value| value.upgrade())))
+            .collect();
+        let expected: Vec<(Bytes, Option<Bytes>)> = vec![
+            (Bytes::from_static(b"a"), Some(Bytes::from_static(b"1"))),
+            (Bytes::from_static(b"b"), None),
+            (Bytes::from_static(b"c"), None),
+            (Bytes::from_static(b"d"), Some(Bytes::from_static(b"4"))),
+        ];
+        assert_eq!(
+            listed
+                .into_iter()
+                .map(|(key, value)| (
+                    key,
+                    value.map(|value| Bytes::copy_from_slice(value.as_ref()))
+                ))
+                .collect::<Vec<_>>(),
+            expected
+        );
     }
 
     #[rstest]
