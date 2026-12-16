@@ -385,7 +385,14 @@ impl SizeTieredCompactionScheduler {
         // compact l0s if required
         let l0_candidates: VecDeque<_> = tree.l0.iter().copied().collect();
         if let Some(mut l0_candidates) = self.clamp_min(l0_candidates) {
-            l0_candidates = self.clamp_max(l0_candidates);
+            let limit = match self.options.max_l0_compaction_sources {
+                0 => self.options.max_compaction_sources,
+                limit => limit,
+            };
+            // The deque runs newest to oldest: keep the oldest `limit`.
+            while l0_candidates.len() > limit {
+                l0_candidates.pop_front();
+            }
             // SR ids are globally unique (RFC-0024), so the fresh-id counter
             // must come from `next_global_sr_id` rather than this tree alone.
             let dst = *next_fresh_sr_id;
@@ -1049,6 +1056,24 @@ mod tests {
         assert_eq!(
             scheduler.propose(&(&state).into()),
             vec![create_sr_compaction(vec![3, 2, 1, 0])]
+        );
+    }
+
+    #[test]
+    fn test_l0_compaction_takes_the_oldest_l0_source_limit() {
+        let scheduler = SizeTieredCompactionScheduler::new(
+            SizeTieredCompactionSchedulerOptions {
+                max_l0_compaction_sources: 16,
+                ..Default::default()
+            },
+            4,
+        );
+        let l0: Vec<_> = (0..20).map(|_| create_sst_view(1)).collect();
+        let state = create_compactor_state(create_db_state(l0.iter().cloned().collect(), vec![]));
+
+        assert_eq!(
+            scheduler.propose(&(&state).into()),
+            vec![create_l0_compaction(&l0[4..], 0)]
         );
     }
 

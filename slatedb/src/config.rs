@@ -1528,6 +1528,12 @@ pub struct SizeTieredCompactionSchedulerOptions {
     /// The maximum number of sources to include together in a single compaction step.
     pub max_compaction_sources: usize,
 
+    /// The maximum number of L0 SSTs one compaction of a tree's L0 takes, oldest first.
+    /// Zero applies [`Self::max_compaction_sources`]. A tree takes one L0 compaction at a
+    /// time, so this bounds how fast its L0 drains; each source holds its own read-ahead
+    /// buffers while the job runs.
+    pub max_l0_compaction_sources: usize,
+
     /// The size threshold that the scheduler will use to determine if a sorted run should
     /// be included in a given compaction. A sorted run S will be added to a compaction C if S's
     /// size is less than this value times the min size of the runs currently included in C.
@@ -1560,6 +1566,7 @@ impl Default for SizeTieredCompactionSchedulerOptions {
         Self {
             min_compaction_sources: 4,
             max_compaction_sources: 8,
+            max_l0_compaction_sources: 0,
             include_size_threshold: 4.0,
             sorted_run_consolidation_threshold: 0,
         }
@@ -1585,6 +1592,15 @@ impl From<&HashMap<String, String>> for SizeTieredCompactionSchedulerOptions {
                     Err(err) => {
                         warn!(
                             "invalid scheduler option value for max_compaction_sources: '{}': {}",
+                            value, err
+                        );
+                    }
+                },
+                "max_l0_compaction_sources" => match value.parse::<usize>() {
+                    Ok(parsed) => options.max_l0_compaction_sources = parsed,
+                    Err(err) => {
+                        warn!(
+                            "invalid scheduler option value for max_l0_compaction_sources: '{}': {}",
                             value, err
                         );
                     }
@@ -1633,6 +1649,10 @@ impl From<SizeTieredCompactionSchedulerOptions> for HashMap<String, String> {
         map.insert(
             "max_compaction_sources".to_string(),
             options.max_compaction_sources.to_string(),
+        );
+        map.insert(
+            "max_l0_compaction_sources".to_string(),
+            options.max_l0_compaction_sources.to_string(),
         );
         map.insert(
             "include_size_threshold".to_string(),
@@ -2263,6 +2283,7 @@ object_store_cache_options:
         let options = SizeTieredCompactionSchedulerOptions {
             min_compaction_sources: 3,
             max_compaction_sources: 9,
+            max_l0_compaction_sources: 0,
             include_size_threshold: 7.0,
             sorted_run_consolidation_threshold: 5,
         };

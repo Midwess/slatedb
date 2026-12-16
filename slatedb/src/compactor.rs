@@ -1992,6 +1992,7 @@ mod tests {
                 scheduler_options: SizeTieredCompactionSchedulerOptions {
                     min_compaction_sources: 1,
                     max_compaction_sources: 999,
+                    max_l0_compaction_sources: 0,
                     include_size_threshold: 4.0,
                     sorted_run_consolidation_threshold: 0,
                 }
@@ -2070,6 +2071,7 @@ mod tests {
         let scheduler_options = SizeTieredCompactionSchedulerOptions {
             min_compaction_sources: 1,
             max_compaction_sources: 999,
+            max_l0_compaction_sources: 0,
             include_size_threshold: 4.0,
             sorted_run_consolidation_threshold: 0,
         }
@@ -2412,6 +2414,7 @@ mod tests {
         let scheduler_options = SizeTieredCompactionSchedulerOptions {
             min_compaction_sources: 2,
             max_compaction_sources: 999,
+            max_l0_compaction_sources: 0,
             include_size_threshold: 4.0,
             sorted_run_consolidation_threshold: 0,
         }
@@ -2596,6 +2599,7 @@ mod tests {
         let scheduler_options = SizeTieredCompactionSchedulerOptions {
             min_compaction_sources: 2,
             max_compaction_sources: 999,
+            max_l0_compaction_sources: 0,
             include_size_threshold: 4.0,
             sorted_run_consolidation_threshold: 0,
         }
@@ -3967,6 +3971,7 @@ mod tests {
         let scheduler_options = SizeTieredCompactionSchedulerOptions {
             min_compaction_sources: 2,
             max_compaction_sources: 2,
+            max_l0_compaction_sources: 0,
             include_size_threshold: 4.0,
             sorted_run_consolidation_threshold: 0,
         }
@@ -4083,6 +4088,7 @@ mod tests {
         let scheduler_options = SizeTieredCompactionSchedulerOptions {
             min_compaction_sources: 2,
             max_compaction_sources: 2,
+            max_l0_compaction_sources: 0,
             include_size_threshold: 4.0,
             sorted_run_consolidation_threshold: 0,
         }
@@ -6287,6 +6293,7 @@ mod tests {
         let scheduler_options = SizeTieredCompactionSchedulerOptions {
             min_compaction_sources: 1,
             max_compaction_sources: 999,
+            max_l0_compaction_sources: 0,
             include_size_threshold: 4.0,
             sorted_run_consolidation_threshold: 0,
         }
